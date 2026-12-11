@@ -129,6 +129,13 @@ python mk-sheet.py /local/Illumina/DRV/.../Project_104*** --se
 python mk-sheet.py /local/Illumina/DRV/.../Project_104*** -o my-sheet.csv
 ```
 
+**Concat mode** — for the [bixBeta/concat](https://github.com/bixBeta/concat) pipeline when the same sample was sequenced across two separate runs:
+```bash
+python mk-sheet.py /local/Illumina/DRV/260***_RX_.../Unaligned/Project_104*** \
+    --concat /local/Illumina/DRV/260***_RX_.../Unaligned/Project_104***
+```
+This matches samples by label across both run directories and writes a `label,run1,run2,ext` sheet (one row per read direction per sample). Use `--se` for single-end concat runs.
+
 <hr>
 
 ## Parameters File (alternative approach)

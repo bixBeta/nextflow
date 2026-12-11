@@ -3,10 +3,14 @@
 mk-sheet.py  —  Generate a sample-sheet.csv for the TREx RNA-seq Nextflow pipeline.
 
 Usage:
-    python mk-sheet.py <path>              # absolute paths in sheet (default)
-    python mk-sheet.py <path> --names      # filenames only (use with --fastqs param)
-    python mk-sheet.py <path> --se         # single-end (label, fastq1 only)
-    python mk-sheet.py <path> -o out.csv   # custom output filename
+    python mk-sheet.py <path>                        # absolute paths in sheet (default)
+    python mk-sheet.py <path> --names                # filenames only (use with --fastqs param)
+    python mk-sheet.py <path> --se                   # single-end (label, fastq1 only)
+    python mk-sheet.py <path> -o out.csv             # custom output filename
+
+    # Concat mode — for bixBeta/concat pipeline (two runs per sample):
+    python mk-sheet.py <run1_path> --concat <run2_path>
+    python mk-sheet.py <run1_path> --concat <run2_path> --se
 
 <path> can be:
     - A Project_* directory  (e.g. Unaligned/Project_10488629)
@@ -64,11 +68,116 @@ def find_project_dir(root: Path) -> Path:
     sys.exit(1)
 
 
+def build_label_map(project_dir: Path):
+    """Return dict of {label: sample_dir} for all Sample_* dirs."""
+    sample_dirs = sorted(
+        d for d in project_dir.iterdir()
+        if d.is_dir() and d.name.startswith("Sample_")
+    )
+    label_map = {}
+    for sd in sample_dirs:
+        label = derive_label(sd.name)
+        if label in label_map:
+            print(
+                f"  WARNING: duplicate label '{label}' in {project_dir.name} "
+                f"({sd.name} conflicts with {label_map[label].name}) — skipping duplicate",
+                file=sys.stderr,
+            )
+            continue
+        label_map[label] = sd
+    return label_map
+
+
+def run_concat_mode(args):
+    """Generate a concat-compatible sample sheet (label,run1,run2,ext)."""
+    run1_root = Path(args.path).resolve()
+    run2_root = Path(args.concat).resolve()
+
+    for p in (run1_root, run2_root):
+        if not p.exists():
+            print(f"Path not found: {p}", file=sys.stderr)
+            sys.exit(1)
+
+    run1_dir = find_project_dir(run1_root)
+    run2_dir = find_project_dir(run2_root)
+
+    map1 = build_label_map(run1_dir)
+    map2 = build_label_map(run2_dir)
+
+    all_labels = sorted(set(map1) | set(map2))
+    rows = []
+    warnings = []
+
+    for label in all_labels:
+        if label not in map1:
+            warnings.append(f"  WARNING: '{label}' found in run2 but not run1 — skipped")
+            continue
+        if label not in map2:
+            warnings.append(f"  WARNING: '{label}' found in run1 but not run2 — skipped")
+            continue
+
+        r1_files_1, r2_files_1 = find_fastqs(map1[label])
+        r1_files_2, r2_files_2 = find_fastqs(map2[label])
+
+        if not r1_files_1:
+            warnings.append(f"  WARNING: no R1 found for '{label}' in run1 — skipped")
+            continue
+        if not r1_files_2:
+            warnings.append(f"  WARNING: no R1 found for '{label}' in run2 — skipped")
+            continue
+
+        rows.append({
+            "label": label,
+            "run1": str(r1_files_1[0]),
+            "run2": str(r1_files_2[0]),
+            "ext": "R1.fastq.gz",
+        })
+
+        if not args.se:
+            if not r2_files_1:
+                warnings.append(f"  WARNING: no R2 found for '{label}' in run1 — R2 row skipped")
+                continue
+            if not r2_files_2:
+                warnings.append(f"  WARNING: no R2 found for '{label}' in run2 — R2 row skipped")
+                continue
+            rows.append({
+                "label": label,
+                "run1": str(r2_files_1[0]),
+                "run2": str(r2_files_2[0]),
+                "ext": "R2.fastq.gz",
+            })
+
+    if warnings:
+        print("\n".join(warnings), file=sys.stderr)
+
+    if not rows:
+        print("No samples written — check warnings above.", file=sys.stderr)
+        sys.exit(1)
+
+    out_path = Path(args.output)
+    with open(out_path, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=["label", "run1", "run2", "ext"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    n_samples = len({r["label"] for r in rows})
+    mode_label = "SE" if args.se else "PE"
+    print(f"\n{n_samples} samples ({len(rows)} rows) written to {out_path}  [concat, {mode_label}]\n")
+
+    print(f"  {'label':<25} {'run1':<50} {'run2':<50} ext")
+    print(f"  {'-'*25} {'-'*50} {'-'*50} {'-'*15}")
+    for row in rows[:4]:
+        print(f"  {row['label']:<25} {Path(row['run1']).name:<50} {Path(row['run2']).name:<50} {row['ext']}")
+    if len(rows) > 4:
+        print(f"  ... ({len(rows) - 4} more rows)")
+    print()
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate sample-sheet.csv for the TREx RNA-seq Nextflow pipeline."
     )
-    parser.add_argument("path", help="Path to Project_* or Unaligned directory")
+    parser.add_argument("path", help="Path to Project_* or Unaligned directory (run1 in concat mode)")
     parser.add_argument(
         "--names", action="store_true",
         help="Write filenames only (use with --fastqs in Nextflow). Default: absolute paths."
@@ -78,10 +187,21 @@ def main():
         help="Single-end mode: output label + fastq1 only (no fastq2 column)."
     )
     parser.add_argument(
+        "--concat", metavar="RUN2_PATH",
+        help=(
+            "Concat mode: path to the second run directory. "
+            "Outputs label,run1,run2,ext sheet for bixBeta/concat pipeline."
+        ),
+    )
+    parser.add_argument(
         "-o", "--output", default="sample-sheet.csv",
         help="Output CSV filename (default: sample-sheet.csv)"
     )
     args = parser.parse_args()
+
+    if args.concat:
+        run_concat_mode(args)
+        return
 
     root = Path(args.path).resolve()
     if not root.exists():
